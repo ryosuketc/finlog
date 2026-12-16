@@ -254,6 +254,25 @@ docs/tax/schema/input_schemas.md, docs/credit/design_plan.md.
 
 **Conversation**: dd59cb8c-9c65-4302-9229-fe932913fbf2.
 
+## 2026-12-17: Session moved to Chatski
+
+**Summary**: No code changes since the 2026-11-27 handoff. The Jetski session
+was handed off to a Chatski thread, which continues the 2026 tax return work
+from [PLAN.md](PLAN.md). All work through ef4863bb is pushed.
+
+**Next actions**: Follow the PLAN.md resume checklist in February 2027 (GSU
+2026 run and golden case, 医療費 flow, then `finlog tax checks` and `finlog tax
+summary`).
+
+**Modified files**: HISTORY.md (this entry).
+
+**Key decisions**: None new. Private links and figures stay in
+`user_data/tax/RESUME_2026.md` (not in git).
+
+**Output links**: ef4863bb on `main`.
+
+**Conversation**: dd59cb8c-9c65-4302-9229-fe932913fbf2.
+
 ## Open items
 
 See [PLAN.md](PLAN.md) for the next steps and [ROADMAP.md](ROADMAP.md) for the
