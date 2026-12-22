@@ -8,8 +8,8 @@ This document tracks upcoming features, ongoing validation milestones, and plann
 
 ### Monthly Routine & Real-World Validation
 - [ ] **Monthly E2E Validation**: Perform monthly reconciliation using real Zaim exports and actual monthly statements (**ANA VISA Platinum**, **Amex Proper**). *(Note: Initial iteration on Amex data for 2026-07 completed; continue optimizing)*
-- [ ] **Merchant Matching Optimization**: Fine-tune fuzzy merchant containment matching rules and date proximity thresholds ($\pm 5$ days) against real-world Japanese payee strings.
-- [ ] **Many-to-One (N-to-1) Transaction Reconciliation**: Support matching multiple Zaim log entries (e.g., ¥100 + ¥200) bundled into a single credit card statement line (e.g., ¥300 charge). *(Note: Initial implementation complete for exact matches; require further validation in upcoming monthly audits)*
+- [ ] **Merchant Matching Optimization**: Fine-tune fuzzy merchant containment matching rules and date proximity thresholds ($\pm 14$ days since 2026-12) against real-world Japanese payee strings.
+- [ ] **Many-to-One (N-to-1) Transaction Reconciliation**: Support matching multiple Zaim log entries (e.g., ¥100 + ¥200) bundled into a single credit card statement line (e.g., ¥300 charge). *(Note: Since 2026-12, bundles take one day's entries within the match window, up to 10 items; validate in upcoming monthly audits, especially `Matched (Bundled, review)` rows)*
 
 
 ---

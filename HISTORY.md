@@ -273,6 +273,52 @@ summary`).
 
 **Conversation**: dd59cb8c-9c65-4302-9229-fe932913fbf2.
 
+## 2026-12-22: Credit matching fixes for Amazon orders and wrong accounts
+
+**Summary**: The December Amex run left 47 of 81 charges unmatched. About
+a quarter came from the matcher and the rest from Zaim data (charges logged
+on the wrong card or not at all). Four matcher changes now cover the matcher
+side and point at the Zaim entries to fix. On the same files the run now
+leaves 36 unmatched, 16 of them with candidates on other accounts; after the
+Zaim corrections it leaves 6 (point adjustments, the bank payment row,
+and two charges missing from Zaim).
+
+**Changes**:
+
+*   The date score no longer cuts matches off at 7 days. The window alone
+    bounds the date, the default is 14 days, and 1:1 pairs are assigned from
+    the best score down.
+*   Bundles take one day's entries within the window (one order logged per
+    item on the order date), up to 10 items, closest order date first, and
+    are flagged `Matched (Bundled, review)` when another set of amounts fits.
+*   Card fee rows (basic and family fees and their tax) processed on the same
+    day match one Zaim fee entry with their total. The Amex parser now reads
+    the processing date.
+*   Charges still unmatched get `Candidate (other account)` hints from Zaim
+    expenses on other accounts. They still count as unmatched.
+
+**Key decisions**:
+
+*   Point adjustment and bank payment rows stay unmatched: they are rare and
+    expected, so excluding them was dropped from the plan.
+*   Other-account hits are hints, not matches, because the fix belongs in the
+    Zaim data.
+
+**Next actions**: From the January statement, run `finlog credit` with
+`--include-all-accounts` and fix Zaim entries flagged as other-account
+candidates.
+
+**Modified files**: finlog/matching/engine.py, finlog/models/transaction.py,
+finlog/parsers/amex.py, finlog/cli.py, tests/test_matching_engine_phases.py,
+tests/test_amex_parser.py, README.md, docs/credit/design_plan.md,
+docs/credit/schema/intermediate_schema.md, ROADMAP.md.
+
+**Output links**: commits 91460d23 to b6496341 and this entry on `main`.
+Not pushed at the end of the session (the push needs the SSH key
+passphrase); the first real test is the next monthly statement.
+
+**Conversation**: 0da431fd-9873-480b-ba23-aef2d3f48e75.
+
 ## Open items
 
 See [PLAN.md](PLAN.md) for the next steps and [ROADMAP.md](ROADMAP.md) for the
