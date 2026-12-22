@@ -128,6 +128,10 @@ Matching runs these phases in order, each on what the earlier phases left unmatc
    - **Match**: One unmatched Zaim entry on the main member's allowed accounts, within the match window of the processing date, whose amount equals the group total. Entries marked `会費` in the subcategory, item, or memo win, then the closest date.
    - **Output Status**: `Matched (Fee bundle)` on every fee row (with the Zaim ID) and on the Zaim entry (with comma-separated card IDs).
 
+4. **Phase 4: Other-Account Candidates**:
+   A charge logged on the wrong card or as cash cannot match its own account. For charges still unmatched after Phase 3, the Phase 1 and Phase 2 searches run again on unmatched Zaim expenses (`type == "expense"`) whose account is not allowed for the charge.
+   - **Output Status**: `Candidate (other account)` in `Credit View` (each Zaim ID followed by its account in parentheses) and in `Zaim View` (with the card ID). The charge stays in `unmatched_card_txs`; the CLI summary reports how many unmatched charges have a candidate.
+
 ---
 
 ## 5. Output Sheets Architecture (5-Tab Layout)

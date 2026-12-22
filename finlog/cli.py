@@ -152,7 +152,10 @@ def credit(
         f"  - Matched Transactions: {total_matched} "
         f"(1:1: {len(result.matched_pairs)}, Bundled: {len(result.bundled_matches)}, Fee rows: {fee_rows})"
     )
-    click.echo(f"  - Unmatched Card Charges: {len(result.unmatched_card_txs)}")
+    click.echo(
+        f"  - Unmatched Card Charges: {len(result.unmatched_card_txs)} "
+        f"(with candidates on other Zaim accounts: {len(result.candidate_matches)})"
+    )
     click.echo(f"\n{output_msg}")
 
 

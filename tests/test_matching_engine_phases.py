@@ -312,3 +312,65 @@ def test_fee_bundle_does_not_take_purchases():
     result = ReconciliationEngine().reconcile(cards, [zaim])
 
     assert result.fee_bundle_matches == []
+
+
+def test_fallback_suggests_an_entry_logged_on_another_account(monkeypatch):
+    from finlog.matching import engine
+
+    monkeypatch.setattr(engine, "FAMILY_CARDHOLDERS", frozenset({"HANAKO YAMADA"}))
+    card = _card("AMEX-00001", D(2026, 12, 21), 1579, cardholder="HANAKO YAMADA")
+    zaim = _zaim("ZAIM-00001", D(2026, 12, 21), 1579, account="Yuri ANA VISA Platinum Unpaid")
+
+    result = ReconciliationEngine().reconcile([card], [zaim])
+
+    entry = _credit_entry(result, "AMEX-00001")
+    assert entry["match_status"] == "Candidate (other account)"
+    assert entry["matched_transaction_id"] == "ZAIM-00001 (Yuri ANA VISA Platinum Unpaid)"
+    assert result.zaim_view_entries[0]["match_status"] == "Candidate (other account)"
+    assert result.zaim_view_entries[0]["matched_transaction_id"] == "AMEX-00001"
+    assert result.matched_pairs == []
+    assert [c.transaction_id for c in result.unmatched_card_txs] == ["AMEX-00001"]
+    assert [m.card_tx.transaction_id for m in result.candidate_matches] == ["AMEX-00001"]
+
+
+def test_fallback_suggests_a_bundle_logged_on_another_account():
+    card = _card("AMEX-00001", D(2026, 12, 17), 2217)
+    zaims = [
+        _zaim(f"ZAIM-0000{i}", D(2026, 12, 16), amount, account="ANA VISA Platinum Unpaid")
+        for i, amount in enumerate([710, 556, 951], start=1)
+    ]
+
+    result = ReconciliationEngine().reconcile([card], zaims)
+
+    entry = _credit_entry(result, "AMEX-00001")
+    assert entry["match_status"] == "Candidate (other account)"
+    assert entry["matched_transaction_id"] == (
+        "ZAIM-00001 (ANA VISA Platinum Unpaid), ZAIM-00002 (ANA VISA Platinum Unpaid), "
+        "ZAIM-00003 (ANA VISA Platinum Unpaid)"
+    )
+
+
+def test_fallback_does_not_touch_charges_matched_on_their_own_account():
+    card = _card("AMEX-00001", D(2026, 12, 10), 4800)
+    own = _zaim("ZAIM-00001", D(2026, 12, 10), 4800)
+    other = _zaim("ZAIM-00002", D(2026, 12, 10), 4800, account="ANA VISA Platinum Unpaid")
+
+    result = ReconciliationEngine().reconcile([card], [own, other])
+
+    assert _credit_entry(result, "AMEX-00001")["match_status"] == "Matched"
+    assert result.candidate_matches == []
+    statuses = {z["transaction_id"]: z["match_status"] for z in result.zaim_view_entries}
+    assert statuses["ZAIM-00002"] == "Unmatched"
+
+
+def test_fallback_ignores_transfers_and_income():
+    card = _card("AMEX-00001", D(2026, 12, 10), 4800)
+    transfer = _zaim("ZAIM-00001", D(2026, 12, 10), 4800, account="transfer")
+    transfer.type = "transfer"
+    income = _zaim("ZAIM-00002", D(2026, 12, 10), 4800, account="ソニー銀行")
+    income.type = "income"
+
+    result = ReconciliationEngine().reconcile([card], [transfer, income])
+
+    assert result.candidate_matches == []
+    assert _credit_entry(result, "AMEX-00001")["match_status"] == "Unmatched"

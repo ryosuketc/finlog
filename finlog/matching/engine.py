@@ -69,6 +69,14 @@ class FeeBundleMatch:
 
 
 @dataclass
+class CandidateMatch:
+    """Zaim entries on another account that fit an unmatched charge (a hint, not a match)."""
+
+    card_tx: CreditCardTransaction
+    zaim_txs: List[FinanceLogTransaction]
+
+
+@dataclass
 class ReconciliationResult:
     matched_pairs: List[MatchedPair]
     bundled_matches: List[BundledMatch]
@@ -76,6 +84,8 @@ class ReconciliationResult:
     zaim_view_entries: List[Dict[str, Any]]
     credit_view_entries: List[Dict[str, Any]]
     fee_bundle_matches: List[FeeBundleMatch] = field(default_factory=list)
+    # Still counted in unmatched_card_txs.
+    candidate_matches: List[CandidateMatch] = field(default_factory=list)
 
 
 class ReconciliationEngine:
@@ -144,6 +154,11 @@ class ReconciliationEngine:
         # Update unmatched card transactions after Phase 3
         unmatched_card_txs = [c for c in card_transactions if c.transaction_id not in matched_card_ids]
 
+        # Phase 4: hints from other Zaim accounts for what is still unmatched
+        candidate_matches = self._find_other_account_candidates(unmatched_card_txs, zaim_transactions, matched_zaim_ids)
+        candidate_by_card_id = {m.card_tx.transaction_id: m for m in candidate_matches}
+        candidate_by_zaim_id = {z.transaction_id: m for m in candidate_matches for z in m.zaim_txs}
+
         # Build Zaim View entries
         zaim_view_entries = []
         matched_pair_by_zaim_id = {pair.zaim_tx.transaction_id: pair for pair in matched_pairs}
@@ -168,6 +183,12 @@ class ReconciliationEngine:
                     zaim_tx,
                     status="Matched (Fee bundle)",
                     matched_id=", ".join(c.transaction_id for c in fee_by_zaim_id[zaim_tx.transaction_id].card_txs),
+                )
+            elif zaim_tx.transaction_id in candidate_by_zaim_id:
+                entry = self._format_zaim_view_entry(
+                    zaim_tx,
+                    status="Candidate (other account)",
+                    matched_id=candidate_by_zaim_id[zaim_tx.transaction_id].card_tx.transaction_id,
                 )
             elif zaim_tx.date < min_card_date or zaim_tx.date > max_card_date:
                 entry = self._format_zaim_view_entry(zaim_tx, status="Out of Statement Scope")
@@ -200,6 +221,14 @@ class ReconciliationEngine:
                     status="Matched (Fee bundle)",
                     matched_id=fee_by_card_id[card_tx.transaction_id].zaim_tx.transaction_id,
                 )
+            elif card_tx.transaction_id in candidate_by_card_id:
+                entry = self._format_credit_view_entry(
+                    card_tx,
+                    status="Candidate (other account)",
+                    matched_id=", ".join(
+                        f"{z.transaction_id} ({z.account})" for z in candidate_by_card_id[card_tx.transaction_id].zaim_txs
+                    ),
+                )
             else:
                 entry = self._format_credit_view_entry(card_tx, status="Unmatched")
             credit_view_entries.append(entry)
@@ -214,7 +243,34 @@ class ReconciliationEngine:
             zaim_view_entries=zaim_view_entries,
             credit_view_entries=credit_view_entries,
             fee_bundle_matches=fee_bundle_matches,
+            candidate_matches=candidate_matches,
         )
+
+    def _find_other_account_candidates(
+        self,
+        card_transactions: List[CreditCardTransaction],
+        zaim_transactions: List[FinanceLogTransaction],
+        used_zaim_ids: Set[str],
+    ) -> List[CandidateMatch]:
+        """Run the 1:1 and bundle searches on expenses logged on other Zaim accounts.
+
+        A charge logged on the wrong card (or as cash) cannot match its own
+        account, so this points at the Zaim entries to fix.
+        """
+        free = [z for z in zaim_transactions if z.transaction_id not in used_zaim_ids and z.type == "expense"]
+
+        def other_account(card_tx: CreditCardTransaction, zaim_tx: FinanceLogTransaction) -> bool:
+            return not self._is_allowed_account(card_tx, zaim_tx)
+
+        pairs = self._match_one_to_one(card_transactions, free, other_account)
+        paired_card_ids = {p.card_tx.transaction_id for p in pairs}
+        paired_zaim_ids = {p.zaim_tx.transaction_id for p in pairs}
+        bundles = self._match_bundles(
+            [c for c in card_transactions if c.transaction_id not in paired_card_ids], free, other_account, paired_zaim_ids
+        )
+        candidates = [CandidateMatch(card_tx=p.card_tx, zaim_txs=[p.zaim_tx]) for p in pairs]
+        candidates += [CandidateMatch(card_tx=b.card_tx, zaim_txs=b.zaim_txs) for b in bundles]
+        return candidates
 
     def _match_fee_bundles(
         self,
