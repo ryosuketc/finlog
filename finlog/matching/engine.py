@@ -1,6 +1,7 @@
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import datetime
+import re
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from finlog.config import FAMILY_CARDHOLDERS
 from finlog.models.transaction import CreditCardTransaction, FinanceLogTransaction
@@ -37,6 +38,11 @@ def get_card_accounts(card_name: str, unpaid_only: bool = True, cardholder: Opti
     return []
 
 
+# Card statement rows for the card's own fees (basic and family card fees and
+# their consumption tax). Zaim usually logs them together as one fee entry.
+FEE_MERCHANT_PATTERN = re.compile(r"カード.?会費|^消費税$")
+
+
 @dataclass
 class MatchedPair:
     card_tx: CreditCardTransaction
@@ -57,12 +63,19 @@ class BundledMatch:
 
 
 @dataclass
+class FeeBundleMatch:
+    card_txs: List[CreditCardTransaction]
+    zaim_tx: FinanceLogTransaction
+
+
+@dataclass
 class ReconciliationResult:
     matched_pairs: List[MatchedPair]
     bundled_matches: List[BundledMatch]
     unmatched_card_txs: List[CreditCardTransaction]
     zaim_view_entries: List[Dict[str, Any]]
     credit_view_entries: List[Dict[str, Any]]
+    fee_bundle_matches: List[FeeBundleMatch] = field(default_factory=list)
 
 
 class ReconciliationEngine:
@@ -117,7 +130,18 @@ class ReconciliationEngine:
         matched_card_ids.update(bundle_by_card_id)
         matched_zaim_ids.update(bundle_by_zaim_id)
 
-        # Update unmatched card transactions after Phase 2
+        # Phase 3: card fee rows against one Zaim fee entry
+        fee_bundle_matches = self._match_fee_bundles(
+            [c for c in card_transactions if c.transaction_id not in matched_card_ids],
+            zaim_transactions,
+            matched_zaim_ids,
+        )
+        fee_by_card_id = {c.transaction_id: m for m in fee_bundle_matches for c in m.card_txs}
+        fee_by_zaim_id = {m.zaim_tx.transaction_id: m for m in fee_bundle_matches}
+        matched_card_ids.update(fee_by_card_id)
+        matched_zaim_ids.update(fee_by_zaim_id)
+
+        # Update unmatched card transactions after Phase 3
         unmatched_card_txs = [c for c in card_transactions if c.transaction_id not in matched_card_ids]
 
         # Build Zaim View entries
@@ -138,6 +162,12 @@ class ReconciliationEngine:
                     zaim_tx,
                     status=bundle.status,
                     matched_id=bundle.card_tx.transaction_id,
+                )
+            elif zaim_tx.transaction_id in fee_by_zaim_id:
+                entry = self._format_zaim_view_entry(
+                    zaim_tx,
+                    status="Matched (Fee bundle)",
+                    matched_id=", ".join(c.transaction_id for c in fee_by_zaim_id[zaim_tx.transaction_id].card_txs),
                 )
             elif zaim_tx.date < min_card_date or zaim_tx.date > max_card_date:
                 entry = self._format_zaim_view_entry(zaim_tx, status="Out of Statement Scope")
@@ -164,6 +194,12 @@ class ReconciliationEngine:
                     status=bundle.status,
                     matched_id=", ".join(z.transaction_id for z in bundle.zaim_txs),
                 )
+            elif card_tx.transaction_id in fee_by_card_id:
+                entry = self._format_credit_view_entry(
+                    card_tx,
+                    status="Matched (Fee bundle)",
+                    matched_id=fee_by_card_id[card_tx.transaction_id].zaim_tx.transaction_id,
+                )
             else:
                 entry = self._format_credit_view_entry(card_tx, status="Unmatched")
             credit_view_entries.append(entry)
@@ -177,7 +213,51 @@ class ReconciliationEngine:
             unmatched_card_txs=unmatched_card_txs,
             zaim_view_entries=zaim_view_entries,
             credit_view_entries=credit_view_entries,
+            fee_bundle_matches=fee_bundle_matches,
         )
+
+    def _match_fee_bundles(
+        self,
+        card_transactions: List[CreditCardTransaction],
+        zaim_transactions: List[FinanceLogTransaction],
+        used_zaim_ids: Set[str],
+    ) -> List[FeeBundleMatch]:
+        """Match the card fee rows processed on one day to one Zaim entry with their total.
+
+        The statement lists the basic card fee, the family card fee, and their
+        consumption tax as separate rows processed on the same day (a family
+        fee can carry an older use date), while Zaim logs one fee entry on the
+        main member's account.
+        """
+        groups: Dict[Tuple[str, datetime.date], List[CreditCardTransaction]] = defaultdict(list)
+        for card_tx in card_transactions:
+            if FEE_MERCHANT_PATTERN.search(card_tx.payee_merchant or ""):
+                groups[(card_tx.card_name, card_tx.process_date or card_tx.date)].append(card_tx)
+
+        used = set(used_zaim_ids)
+        matches = []
+        for (card_name, day), fee_cards in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+            total = abs(sum(c.amount for c in fee_cards))
+            accounts = get_card_accounts(card_name, unpaid_only=self.unpaid_only)
+            candidates = [
+                z
+                for z in zaim_transactions
+                if z.transaction_id not in used
+                and z.account in accounts
+                and abs(z.amount) == total
+                and abs((day - z.date).days) <= self.match_window_days
+            ]
+            if not candidates:
+                continue
+            best = min(candidates, key=lambda z: (not self._is_fee_entry(z), abs((day - z.date).days)))
+            used.add(best.transaction_id)
+            matches.append(FeeBundleMatch(card_txs=fee_cards, zaim_tx=best))
+        return matches
+
+    @staticmethod
+    def _is_fee_entry(zaim_tx: FinanceLogTransaction) -> bool:
+        """Check whether the Zaim entry is marked as a fee (会費) in its subcategory, item, or memo."""
+        return any("会費" in (text or "") for text in (zaim_tx.subcategory, zaim_tx.item, zaim_tx.tag_raw))
 
     def _match_one_to_one(
         self,

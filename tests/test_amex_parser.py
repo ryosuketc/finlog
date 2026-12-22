@@ -31,3 +31,15 @@ def test_amex_parser_basic_sample_lines():
     assert t3.cardholder == "HANAKO YAMADA"
     assert t3.card_number_suffix == "-67890"
     assert t3.amount == 2332
+
+
+def test_amex_parser_reads_the_processing_date():
+    lines = [
+        "ご利用日,データ処理日,ご利用内容,カード会員様名,会員番号 #,金額,海外通貨利用金額,換算レート",
+        "2026/11/22,2026/12/21,家族カード月会費,HANAKO YAMADA,-67890,500,,",
+    ]
+
+    (tx,) = AmexParser().parse(lines)
+
+    assert tx.date.isoformat() == "2026-11-22"
+    assert tx.process_date.isoformat() == "2026-12-21"

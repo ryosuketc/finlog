@@ -32,6 +32,8 @@ class AmexParser(BaseParser):
                 continue
 
             dt = self.parse_date(date_str)
+            process_date_str = self.clean_string(row[1])
+            process_date = self.parse_date(process_date_str) if process_date_str else None
             merchant_raw = self.clean_string(row[2])
             cardholder = self.clean_string(row[3])
             card_suffix = self.clean_string(row[4])
@@ -50,6 +52,7 @@ class AmexParser(BaseParser):
                 card_number_suffix=card_suffix,
                 note="",
                 raw_row_index=line_idx,
+                process_date=process_date,
             )
             transactions.append(tx)
 

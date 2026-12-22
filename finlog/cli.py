@@ -145,9 +145,13 @@ def credit(
         },
     )
 
-    total_matched = len(result.matched_pairs) + len(result.bundled_matches)
+    fee_rows = sum(len(m.card_txs) for m in result.fee_bundle_matches)
+    total_matched = len(result.matched_pairs) + len(result.bundled_matches) + fee_rows
     click.echo(f"\nReconciliation Summary for {card_label}:")
-    click.echo(f"  - Matched Transactions: {total_matched} (1:1: {len(result.matched_pairs)}, Bundled: {len(result.bundled_matches)})")
+    click.echo(
+        f"  - Matched Transactions: {total_matched} "
+        f"(1:1: {len(result.matched_pairs)}, Bundled: {len(result.bundled_matches)}, Fee rows: {fee_rows})"
+    )
     click.echo(f"  - Unmatched Card Charges: {len(result.unmatched_card_txs)}")
     click.echo(f"\n{output_msg}")
 

@@ -25,6 +25,7 @@ This document defines the universal **Credit Card Intermediate Data Model** for 
 | `card_number_suffix` | String | Yes | Last digits / masked card number | `会員番号 #` (`-23007`) / `4980-11**` |
 | `note` | String | Yes | Remarks / notes | VISA `note` (Col 6) / Empty for Amex |
 | `raw_row_index` | Numeric | No | Original line index in source CSV | 1-based index of source line |
+| `process_date` | Date (YYYY-MM-DD) | Yes | Date the card company processed the charge | Parsed from Amex `データ処理日` / Empty for VISA |
 
 ---
 

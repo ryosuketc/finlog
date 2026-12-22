@@ -107,8 +107,8 @@ CARD_ACCOUNT_MAPPINGS = {
 - **Unpaid Account Focus**: By default (`unpaid_only=True`), reconciliation matches card transactions exclusively against Zaim's `Unpaid` accounts for that specific card and cardholder.
 - **Include All Accounts**: Passing `--include-all-accounts` includes both `Unpaid` and `Paid` accounts in candidate search. Family members have no `Paid` account of their own, so they share the main member's `Paid` account.
 
-#### 2-Phase Matching Architecture
-Matching uses a sequential 2-phase architecture to maximize accuracy:
+#### Phased Matching Architecture
+Matching runs these phases in order, each on what the earlier phases left unmatched:
 
 1. **Phase 1: 1-to-1 Exact Matching**:
    Validates pairs using hard constraints followed by soft scoring:
@@ -121,6 +121,12 @@ Matching uses a sequential 2-phase architecture to maximize accuracy:
    - **Subset-Sum Search**: For each group, from the date closest to the charge outward, searches for 2 to 10 Zaim transactions whose signed sum (`abs(sum(z.amount))`) matches the charge. A dynamic program over partial sums keeps a few distinct amount sets per sum, so swapping two equal amounts does not count as a second answer. The set with the fewest entries wins.
    - **Assignment Order**: Bundles are assigned from the smallest date distance up across all charges, so a charge far from an order cannot take the items of a charge right after it.
    - **Output Status**: Bundled matches receive status `Matched (Bundled)` in both `Credit View` (with comma-separated Zaim IDs) and `Zaim View`. When a different set of amounts on the same day also fits, the status is `Matched (Bundled, review)`.
+
+3. **Phase 3: Card Fee Bundles**:
+   The statement lists the card's own fees as separate rows (`基本カード月会費`, `家族カード月会費`, `消費税`, matched by `FEE_MERCHANT_PATTERN`) processed on one day; a family card fee can carry an older use date. Zaim usually logs them as one fee entry on the main member's account.
+   - **Grouping**: Unmatched fee rows are grouped by card and processing date (`process_date`, the Amex `データ処理日`; the use date when absent).
+   - **Match**: One unmatched Zaim entry on the main member's allowed accounts, within the match window of the processing date, whose amount equals the group total. Entries marked `会費` in the subcategory, item, or memo win, then the closest date.
+   - **Output Status**: `Matched (Fee bundle)` on every fee row (with the Zaim ID) and on the Zaim entry (with comma-separated card IDs).
 
 ---
 

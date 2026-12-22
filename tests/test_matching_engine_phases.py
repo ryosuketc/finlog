@@ -246,3 +246,69 @@ def test_bundle_goes_to_the_charge_closest_to_the_order_date():
 
     assert [b.card_tx.transaction_id for b in result.bundled_matches] == ["AMEX-00002"]
     assert _credit_entry(result, "AMEX-00001")["match_status"] == "Unmatched"
+
+
+def _fee_card(tx_id, date, amount, merchant, cardholder="TARO YAMADA", process_date=D(2026, 12, 21)):
+    card = _card(tx_id, date, amount, merchant=merchant, cardholder=cardholder)
+    card.process_date = process_date
+    return card
+
+
+def _fee_cards():
+    return [
+        _fee_card("AMEX-00001", D(2026, 12, 21), 1000, "基本カード月会費"),
+        _fee_card("AMEX-00002", D(2026, 12, 21), 150, "消費税"),
+        # Family fee: used on 11/22 but processed with the others on 12/21.
+        _fee_card("AMEX-00003", D(2026, 11, 22), 500, "家族カード月会費", cardholder="HANAKO YAMADA"),
+    ]
+
+
+def test_fee_rows_processed_together_match_one_zaim_fee_entry(monkeypatch):
+    from finlog.matching import engine
+
+    monkeypatch.setattr(engine, "FAMILY_CARDHOLDERS", frozenset({"HANAKO YAMADA"}))
+    zaim = _zaim("ZAIM-00001", D(2026, 12, 21), 1650, payee="American Express")
+    zaim.subcategory = "会費"
+
+    result = ReconciliationEngine().reconcile(_fee_cards(), [zaim])
+
+    for tx_id in ("AMEX-00001", "AMEX-00002", "AMEX-00003"):
+        entry = _credit_entry(result, tx_id)
+        assert entry["match_status"] == "Matched (Fee bundle)"
+        assert entry["matched_transaction_id"] == "ZAIM-00001"
+    zaim_entry = result.zaim_view_entries[0]
+    assert zaim_entry["match_status"] == "Matched (Fee bundle)"
+    assert zaim_entry["matched_transaction_id"] == "AMEX-00001, AMEX-00002, AMEX-00003"
+    assert result.unmatched_card_txs == []
+
+
+def test_fee_rows_stay_unmatched_when_no_zaim_entry_has_their_total():
+    zaim = _zaim("ZAIM-00001", D(2026, 12, 21), 1150, payee="American Express")
+
+    result = ReconciliationEngine().reconcile(_fee_cards(), [zaim])
+
+    assert result.fee_bundle_matches == []
+    assert len(result.unmatched_card_txs) == 3
+
+
+def test_fee_bundle_prefers_a_zaim_entry_marked_as_a_fee():
+    cards = _fee_cards()[:2]
+    other = _zaim("ZAIM-00001", D(2026, 12, 21), 1150, payee="Store")
+    fee = _zaim("ZAIM-00002", D(2026, 12, 18), 1150, payee="American Express")
+    fee.tag_raw = "American Express Green 年会費 #ryosuke"
+
+    result = ReconciliationEngine().reconcile(cards, [other, fee])
+
+    assert [m.zaim_tx.transaction_id for m in result.fee_bundle_matches] == ["ZAIM-00002"]
+
+
+def test_fee_bundle_does_not_take_purchases():
+    cards = [
+        _fee_card("AMEX-00001", D(2026, 12, 21), 1000, "アマゾン JP マーケットプレイス"),
+        _fee_card("AMEX-00002", D(2026, 12, 21), 150, "消費税"),
+    ]
+    zaim = _zaim("ZAIM-00001", D(2026, 12, 21), 1150, payee="American Express")
+
+    result = ReconciliationEngine().reconcile(cards, [zaim])
+
+    assert result.fee_bundle_matches == []

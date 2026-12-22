@@ -18,9 +18,10 @@
 ## ✨ Key Features
 
 ### 💳 Credit Card Reconciliation (`finlog credit`)
-- 🔍 **2-Phase Automated Matching Architecture**:
+- 🔍 **Phased Automated Matching Architecture**:
   - **Phase 1 (1:1 Matching)**: Matches 1-to-1 transactions using exact amount verification, date proximity ($\pm 14$ days default, configurable via `--match-window-days`; Amazon logs the order date in Zaim but charges on shipping), assigning the best-scoring pairs first, and broad merchant matching with containment and native alias normalization (`finlog/matching/merchant_map.json`).
   - **Phase 2 (N:1 Bundled Matching)**: Reconciles multiple Zaim log entries (e.g., ¥100 + ¥200, or ¥13,000 + -¥500 cashback) bundled into a single credit card charge line (e.g., ¥300 or ¥12,500). The entries share one date within the match window (one online order logged per item on the order date), one account, and a broad merchant match (`similarity() >= 0.4`). Bundles go to the charge closest to the order date first, and a charge that more than one set of amounts fits is flagged `Matched (Bundled, review)`.
+  - **Phase 3 (Card Fee Bundles)**: Matches the card's own fee rows (basic and family card fees and their consumption tax), grouped by the Amex processing date (`データ処理日`), to one Zaim entry on the main member's account with their total (for example ¥1,000 + ¥150 + ¥500 = ¥1,650 logged as an annual fee). Entries marked `会費` in the subcategory, item, or memo win. Status: `Matched (Fee bundle)`.
 - 🏦 **Card Company to Zaim Account Mapping**: Automatically maps credit cards (VISA, AMEX) to Zaim `Unpaid` and `Paid` accounts.
 - 📊 **Streamlined Verification Sheets**: Generates multi-tab Google Spreadsheets featuring `Zaim View`, `Credit View` (sorted by cardholder and date ASC, flagging bundled matches as `Matched (Bundled)`, with empty `manual_review` / `manual_fix` / `manual_note` columns and rows highlighted once `manual_fix` or `manual_review` is filled (`manual_fix` wins); both views freeze their header row), and raw data logs (`Raw Credit Card Log` unchanged in file order, plus `Reformatted Credit Card Log` with one transaction per row and its cardholder).
 
