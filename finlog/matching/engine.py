@@ -1,7 +1,7 @@
+from collections import defaultdict
 from dataclasses import dataclass
 import datetime
-import itertools
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from finlog.config import FAMILY_CARDHOLDERS
 from finlog.models.transaction import CreditCardTransaction, FinanceLogTransaction
 from finlog.matching.strategies.base import BaseSimilarityStrategy
@@ -48,6 +48,12 @@ class MatchedPair:
 class BundledMatch:
     card_tx: CreditCardTransaction
     zaim_txs: List[FinanceLogTransaction]
+    # True when another set of Zaim amounts on the same day also adds up to the charge.
+    ambiguous: bool = False
+
+    @property
+    def status(self) -> str:
+        return "Matched (Bundled, review)" if self.ambiguous else "Matched (Bundled)"
 
 
 @dataclass
@@ -103,49 +109,13 @@ class ReconciliationEngine:
         unmatched_card_txs = [c for c in card_transactions if c.transaction_id not in matched_card_ids]
 
         # Phase 2: Bundled (N:1) Matching for unmatched card transactions
-        bundled_card_matches: Dict[str, List[str]] = {}
-        bundled_zaim_matches: Dict[str, str] = {}
-        bundled_matches: List[BundledMatch] = []
-
-        for card_tx in unmatched_card_txs:
-            allowed_accounts = get_card_accounts(card_tx.card_name, unpaid_only=self.unpaid_only, cardholder=card_tx.cardholder)
-
-            # Filter candidate Zaim transactions (unmatched, exact account, exact date, broad merchant match)
-            candidates = []
-            for zaim_tx in zaim_transactions:
-                if zaim_tx.transaction_id in matched_zaim_ids:
-                    continue
-
-                if allowed_accounts:
-                    if zaim_tx.account not in allowed_accounts:
-                        continue
-                else:
-                    if self.unpaid_only and "unpaid" not in (zaim_tx.account or "").lower():
-                        continue
-                    if not self._accounts_match(card_tx.card_name, zaim_tx.account):
-                        continue
-
-                # Exact Date Match
-                if card_tx.date != zaim_tx.date:
-                    continue
-
-                # Broad Merchant Match using similarity strategy
-                text_score = self.strategy.similarity(card_tx.payee_merchant, zaim_tx.payee_payer or "")
-                if text_score < 0.4:
-                    continue
-
-                candidates.append(zaim_tx)
-
-            if len(candidates) >= 2:
-                matching_subset = self._find_matching_subset(candidates, card_tx.amount)
-                if matching_subset:
-                    matched_card_ids.add(card_tx.transaction_id)
-                    z_ids = [z.transaction_id for z in matching_subset]
-                    bundled_card_matches[card_tx.transaction_id] = z_ids
-                    bundled_matches.append(BundledMatch(card_tx=card_tx, zaim_txs=matching_subset))
-                    for z in matching_subset:
-                        matched_zaim_ids.add(z.transaction_id)
-                        bundled_zaim_matches[z.transaction_id] = card_tx.transaction_id
+        bundled_matches = self._match_bundles(
+            unmatched_card_txs, zaim_transactions, self._is_allowed_account, matched_zaim_ids
+        )
+        bundle_by_card_id = {b.card_tx.transaction_id: b for b in bundled_matches}
+        bundle_by_zaim_id = {z.transaction_id: b for b in bundled_matches for z in b.zaim_txs}
+        matched_card_ids.update(bundle_by_card_id)
+        matched_zaim_ids.update(bundle_by_zaim_id)
 
         # Update unmatched card transactions after Phase 2
         unmatched_card_txs = [c for c in card_transactions if c.transaction_id not in matched_card_ids]
@@ -162,11 +132,12 @@ class ReconciliationEngine:
                     status="Matched",
                     matched_id=pair.card_tx.transaction_id,
                 )
-            elif zaim_tx.transaction_id in bundled_zaim_matches:
+            elif zaim_tx.transaction_id in bundle_by_zaim_id:
+                bundle = bundle_by_zaim_id[zaim_tx.transaction_id]
                 entry = self._format_zaim_view_entry(
                     zaim_tx,
-                    status="Matched (Bundled)",
-                    matched_id=bundled_zaim_matches[zaim_tx.transaction_id],
+                    status=bundle.status,
+                    matched_id=bundle.card_tx.transaction_id,
                 )
             elif zaim_tx.date < min_card_date or zaim_tx.date > max_card_date:
                 entry = self._format_zaim_view_entry(zaim_tx, status="Out of Statement Scope")
@@ -186,12 +157,12 @@ class ReconciliationEngine:
                     status="Matched",
                     matched_id=pair.zaim_tx.transaction_id,
                 )
-            elif card_tx.transaction_id in bundled_card_matches:
-                z_ids_str = ", ".join(bundled_card_matches[card_tx.transaction_id])
+            elif card_tx.transaction_id in bundle_by_card_id:
+                bundle = bundle_by_card_id[card_tx.transaction_id]
                 entry = self._format_credit_view_entry(
                     card_tx,
-                    status="Matched (Bundled)",
-                    matched_id=z_ids_str,
+                    status=bundle.status,
+                    matched_id=", ".join(z.transaction_id for z in bundle.zaim_txs),
                 )
             else:
                 entry = self._format_credit_view_entry(card_tx, status="Unmatched")
@@ -280,16 +251,113 @@ class ReconciliationEngine:
         d["matched_transaction_id"] = matched_id or ""
         return d
 
-    def _find_matching_subset(
-        self, candidates: List[FinanceLogTransaction], target_amount: int, max_size: int = 5
-    ) -> Optional[List[FinanceLogTransaction]]:
-        """Find a subset of candidate Zaim transactions (size 2 to max_size) summing to target_amount."""
-        target = abs(target_amount)
-        for k in range(2, min(len(candidates), max_size) + 1):
-            for combo in itertools.combinations(candidates, k):
-                if abs(sum(z.amount for z in combo)) == target:
-                    return list(combo)
+    def _match_bundles(
+        self,
+        card_transactions: List[CreditCardTransaction],
+        zaim_transactions: List[FinanceLogTransaction],
+        account_ok: Callable[[CreditCardTransaction, FinanceLogTransaction], bool],
+        used_zaim_ids: Set[str],
+    ) -> List[BundledMatch]:
+        """Match card charges to several Zaim entries from one day and one account.
+
+        One online order is logged in Zaim as one entry per item on the order
+        date, while the card charges the order total later, so the items share
+        a date that can be days before the charge. Bundles are assigned from
+        the closest order date first, so a far charge cannot take the items of
+        a charge right after the order.
+        """
+        used = set(used_zaim_ids)
+        # Closest bundle per card. Taking entries away cannot create a bundle,
+        # so only cards whose bundle lost an entry need a new search.
+        found = {
+            pos: self._closest_bundle(card_tx, zaim_transactions, account_ok, used)
+            for pos, card_tx in enumerate(card_transactions)
+        }
+        bundles = []
+        while True:
+            candidates = [(f[0], pos) for pos, f in found.items() if f]
+            if not candidates:
+                return bundles
+            _, best_pos = min(candidates)
+            # Search again so the review flag reflects only the entries still free.
+            fresh = self._closest_bundle(card_transactions[best_pos], zaim_transactions, account_ok, used)
+            if fresh is None or fresh[0] != found[best_pos][0]:
+                found[best_pos] = fresh
+                continue
+            del found[best_pos]
+            bundle = fresh[1]
+            bundles.append(bundle)
+            taken = {z.transaction_id for z in bundle.zaim_txs}
+            used.update(taken)
+            for pos, f in found.items():
+                if f and taken & {z.transaction_id for z in f[1].zaim_txs}:
+                    found[pos] = self._closest_bundle(card_transactions[pos], zaim_transactions, account_ok, used)
+
+    def _closest_bundle(
+        self,
+        card_tx: CreditCardTransaction,
+        zaim_transactions: List[FinanceLogTransaction],
+        account_ok: Callable[[CreditCardTransaction, FinanceLogTransaction], bool],
+        used_zaim_ids: Set[str],
+    ) -> Optional[Tuple[int, BundledMatch]]:
+        """Return (date distance, bundle) for the closest day whose entries add up to the charge."""
+        groups: Dict[Tuple[datetime.date, str], List[FinanceLogTransaction]] = defaultdict(list)
+        for zaim_tx in zaim_transactions:
+            if zaim_tx.amount == 0 or zaim_tx.transaction_id in used_zaim_ids:
+                continue
+            if not account_ok(card_tx, zaim_tx):
+                continue
+            if abs((card_tx.date - zaim_tx.date).days) > self.match_window_days:
+                continue
+            if self.strategy.similarity(card_tx.payee_merchant, zaim_tx.payee_payer or "") < 0.4:
+                continue
+            groups[(zaim_tx.date, zaim_tx.account)].append(zaim_tx)
+
+        for key in sorted(groups, key=lambda k: (abs((card_tx.date - k[0]).days), k[0], k[1])):
+            subsets = self._find_matching_subsets(groups[key], card_tx.amount)
+            if subsets:
+                distance = abs((card_tx.date - key[0]).days)
+                return distance, BundledMatch(card_tx=card_tx, zaim_txs=subsets[0], ambiguous=len(subsets) > 1)
         return None
+
+    def _find_matching_subsets(
+        self, candidates: List[FinanceLogTransaction], target_amount: int, max_size: int = 10
+    ) -> List[List[FinanceLogTransaction]]:
+        """Find up to two subsets (2 to max_size entries) whose signed sum has abs(target_amount).
+
+        Subsets with the same amounts (swapping two equal items) count once. A
+        second subset means the bundle is ambiguous. Each partial sum keeps a
+        few distinct amount sets; if one is dropped, the kept ones extend the
+        same way, so a second distinct subset at the target is still found.
+        """
+        target = abs(target_amount)
+        all_positive = all(z.amount >= 0 for z in candidates)
+        keep_per_sum = 3
+        # partial sum -> list of (indices, sorted amounts)
+        states: Dict[int, List[Tuple[Tuple[int, ...], Tuple[int, ...]]]] = {0: [((), ())]}
+        for i, zaim_tx in enumerate(candidates):
+            next_states = {s: list(subs) for s, subs in states.items()}
+            for s, subs in states.items():
+                new_sum = s + zaim_tx.amount
+                if all_positive and new_sum > target:
+                    continue
+                bucket = next_states.setdefault(new_sum, [])
+                for indices, amounts in subs:
+                    if len(indices) >= max_size or len(bucket) >= keep_per_sum:
+                        continue
+                    new_amounts = tuple(sorted(amounts + (zaim_tx.amount,)))
+                    if any(a == new_amounts for _, a in bucket):
+                        continue
+                    bucket.append((indices + (i,), new_amounts))
+            states = next_states
+
+        found = []
+        for s in {target, -target}:
+            for indices, amounts in states.get(s, []):
+                if len(indices) >= 2 and amounts not in [a for _, a in found]:
+                    found.append((indices, amounts))
+        found.sort(key=lambda x: (len(x[0]), x[0]))
+        return [[candidates[i] for i in indices] for indices, _ in found[:2]]
 
     def _format_credit_view_entry(
         self,

@@ -117,9 +117,10 @@ Matching uses a sequential 2-phase architecture to maximize accuracy:
 
 2. **Phase 2: Many-to-One (N:1) Bundled Matching**:
    Executes exclusively on remaining unmatched card and Zaim transactions to reconcile bundled charges (e.g. ¥100 + ¥200 Zaim entries matching a single ¥300 card charge, or ¥13,000 + -¥500 cashback entries matching a single ¥12,500 card charge):
-   - **Exact Filters**: Filters unmatched Zaim candidates sharing exact account, exact date (`card_tx.date == zaim_tx.date`), and broad merchant match (`similarity(payee) >= 0.4`).
-   - **Subset-Sum Search**: Searches for a subset of 2 to 5 Zaim transactions whose signed sum (`abs(sum(z.amount))`) matches the single credit card charge amount.
-   - **Output Status**: Bundled matches receive status `Matched (Bundled)` in both `Credit View` (with comma-separated Zaim IDs) and `Zaim View`.
+   - **Filters**: Unmatched, non-zero Zaim candidates on an allowed account, dated within the match window, with a broad merchant match (`similarity(payee) >= 0.4`). Candidates are grouped by (date, account): an online order is logged in Zaim as one entry per item on the order date, and the card charges the total on shipping, days later.
+   - **Subset-Sum Search**: For each group, from the date closest to the charge outward, searches for 2 to 10 Zaim transactions whose signed sum (`abs(sum(z.amount))`) matches the charge. A dynamic program over partial sums keeps a few distinct amount sets per sum, so swapping two equal amounts does not count as a second answer. The set with the fewest entries wins.
+   - **Assignment Order**: Bundles are assigned from the smallest date distance up across all charges, so a charge far from an order cannot take the items of a charge right after it.
+   - **Output Status**: Bundled matches receive status `Matched (Bundled)` in both `Credit View` (with comma-separated Zaim IDs) and `Zaim View`. When a different set of amounts on the same day also fits, the status is `Matched (Bundled, review)`.
 
 ---
 

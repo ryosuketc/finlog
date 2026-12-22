@@ -81,3 +81,168 @@ def test_one_to_one_assigns_closest_pairs_first_regardless_of_card_order():
 
     pairs = {p.card_tx.transaction_id: p.zaim_tx.transaction_id for p in result.matched_pairs}
     assert pairs == {"AMEX-00001": "ZAIM-00002", "AMEX-00002": "ZAIM-00001"}
+
+
+def _credit_entry(result, tx_id):
+    return next(e for e in result.credit_view_entries if e["transaction_id"] == tx_id)
+
+
+def test_bundle_matches_one_order_logged_days_before_the_charge():
+    card = _card("AMEX-00001", D(2026, 12, 6), 15785)
+    zaims = [
+        _zaim(f"ZAIM-0000{i}", D(2026, 12, 4), amount)
+        for i, amount in enumerate([1092, 585, 1552, 11016, 1540], start=1)
+    ]
+
+    result = ReconciliationEngine().reconcile([card], zaims)
+
+    entry = _credit_entry(result, "AMEX-00001")
+    assert entry["match_status"] == "Matched (Bundled)"
+    assert entry["matched_transaction_id"] == "ZAIM-00001, ZAIM-00002, ZAIM-00003, ZAIM-00004, ZAIM-00005"
+
+
+def test_bundle_matches_up_to_ten_items():
+    amounts = [799, 6458, 1519, 2083, 770, 982, 2990, 6990, 500, 400]
+    card = _card("AMEX-00001", D(2026, 12, 12), sum(amounts))
+    zaims = [_zaim(f"ZAIM-{i:05d}", D(2026, 12, 11), amount) for i, amount in enumerate(amounts, start=1)]
+
+    result = ReconciliationEngine().reconcile([card], zaims)
+
+    assert _credit_entry(result, "AMEX-00001")["match_status"] == "Matched (Bundled)"
+    assert len(result.bundled_matches[0].zaim_txs) == 10
+
+
+def test_bundle_leaves_unused_items_of_the_same_day_unmatched():
+    card = _card("AMEX-00001", D(2026, 12, 3), 4447)
+    zaims = [
+        _zaim("ZAIM-00001", D(2026, 12, 1), 2496),
+        _zaim("ZAIM-00002", D(2026, 12, 1), 1951),
+        _zaim("ZAIM-00003", D(2026, 12, 1), 8955),
+    ]
+
+    result = ReconciliationEngine().reconcile([card], zaims)
+
+    assert _credit_entry(result, "AMEX-00001")["matched_transaction_id"] == "ZAIM-00001, ZAIM-00002"
+    statuses = {z["transaction_id"]: z["match_status"] for z in result.zaim_view_entries}
+    assert statuses["ZAIM-00003"] == "Unmatched"
+
+
+def test_bundle_does_not_combine_items_from_different_days():
+    card = _card("AMEX-00001", D(2026, 12, 5), 3000)
+    zaims = [
+        _zaim("ZAIM-00001", D(2026, 12, 1), 1000),
+        _zaim("ZAIM-00002", D(2026, 12, 2), 2000),
+    ]
+
+    result = ReconciliationEngine().reconcile([card], zaims)
+
+    assert result.bundled_matches == []
+    assert _credit_entry(result, "AMEX-00001")["match_status"] == "Unmatched"
+
+
+def test_bundle_does_not_combine_items_from_different_accounts():
+    card = _card("AMEX-00001", D(2026, 12, 5), 3000)
+    zaims = [
+        _zaim("ZAIM-00001", D(2026, 12, 1), 1000, account="Amex Proper Unpaid"),
+        _zaim("ZAIM-00002", D(2026, 12, 1), 2000, account="Amex Proper Paid"),
+    ]
+
+    result = ReconciliationEngine(unpaid_only=False).reconcile([card], zaims)
+
+    assert result.bundled_matches == []
+
+
+def test_bundle_prefers_the_day_closest_to_the_charge():
+    card = _card("AMEX-00001", D(2026, 12, 10), 300)
+    zaims = [
+        _zaim("ZAIM-00001", D(2026, 12, 3), 120),
+        _zaim("ZAIM-00002", D(2026, 12, 3), 180),
+        _zaim("ZAIM-00003", D(2026, 12, 9), 100),
+        _zaim("ZAIM-00004", D(2026, 12, 9), 200),
+    ]
+
+    result = ReconciliationEngine().reconcile([card], zaims)
+
+    assert _credit_entry(result, "AMEX-00001")["matched_transaction_id"] == "ZAIM-00003, ZAIM-00004"
+
+
+def test_bundle_with_two_different_item_sets_is_flagged_for_review():
+    card = _card("AMEX-00001", D(2026, 12, 10), 300)
+    zaims = [
+        _zaim("ZAIM-00001", D(2026, 12, 9), 100),
+        _zaim("ZAIM-00002", D(2026, 12, 9), 200),
+        _zaim("ZAIM-00003", D(2026, 12, 9), 120),
+        _zaim("ZAIM-00004", D(2026, 12, 9), 180),
+    ]
+
+    result = ReconciliationEngine().reconcile([card], zaims)
+
+    entry = _credit_entry(result, "AMEX-00001")
+    assert entry["match_status"] == "Matched (Bundled, review)"
+    assert entry["matched_transaction_id"] == "ZAIM-00001, ZAIM-00002"
+    statuses = {z["transaction_id"]: z["match_status"] for z in result.zaim_view_entries}
+    assert statuses["ZAIM-00001"] == "Matched (Bundled, review)"
+
+
+def test_bundle_with_same_amounts_swapped_is_not_flagged():
+    # Two identical 999 items make two index sets but one set of amounts.
+    card = _card("AMEX-00001", D(2026, 11, 23), 2749)
+    zaims = [
+        _zaim("ZAIM-00001", D(2026, 11, 23), 999),
+        _zaim("ZAIM-00002", D(2026, 11, 23), 999),
+        _zaim("ZAIM-00003", D(2026, 11, 23), 1750),
+    ]
+
+    result = ReconciliationEngine().reconcile([card], zaims)
+
+    assert _credit_entry(result, "AMEX-00001")["match_status"] == "Matched (Bundled)"
+
+
+def test_bundle_ignores_zero_amount_entries():
+    card = _card("AMEX-00001", D(2026, 12, 13), 6969)
+    zaims = [
+        _zaim("ZAIM-00001", D(2026, 12, 13), 4090),
+        _zaim("ZAIM-00002", D(2026, 12, 13), 999),
+        _zaim("ZAIM-00003", D(2026, 12, 13), 0),
+        _zaim("ZAIM-00004", D(2026, 12, 13), 1880),
+    ]
+
+    result = ReconciliationEngine().reconcile([card], zaims)
+
+    entry = _credit_entry(result, "AMEX-00001")
+    assert entry["match_status"] == "Matched (Bundled)"
+    assert entry["matched_transaction_id"] == "ZAIM-00001, ZAIM-00002, ZAIM-00004"
+
+
+def test_bundle_picks_the_set_with_the_fewest_items():
+    card = _card("AMEX-00001", D(2026, 12, 10), 300)
+    zaims = [
+        _zaim("ZAIM-00001", D(2026, 12, 9), 50),
+        _zaim("ZAIM-00002", D(2026, 12, 9), 100),
+        _zaim("ZAIM-00003", D(2026, 12, 9), 150),
+        _zaim("ZAIM-00004", D(2026, 12, 9), 200),
+    ]
+
+    result = ReconciliationEngine().reconcile([card], zaims)
+
+    entry = _credit_entry(result, "AMEX-00001")
+    assert entry["match_status"] == "Matched (Bundled, review)"
+    assert entry["matched_transaction_id"] == "ZAIM-00002, ZAIM-00004"
+
+
+def test_bundle_goes_to_the_charge_closest_to_the_order_date():
+    # Both charges fit the 12/01 order. The first card is 12 days from it and
+    # the second card only 1 day, so the second card gets it.
+    cards = [
+        _card("AMEX-00001", D(2026, 12, 13), 300),
+        _card("AMEX-00002", D(2026, 12, 2), 300),
+    ]
+    zaims = [
+        _zaim("ZAIM-00001", D(2026, 12, 1), 100),
+        _zaim("ZAIM-00002", D(2026, 12, 1), 200),
+    ]
+
+    result = ReconciliationEngine().reconcile(cards, zaims)
+
+    assert [b.card_tx.transaction_id for b in result.bundled_matches] == ["AMEX-00002"]
+    assert _credit_entry(result, "AMEX-00001")["match_status"] == "Unmatched"
