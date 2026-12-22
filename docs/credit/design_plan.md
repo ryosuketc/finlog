@@ -112,8 +112,8 @@ Matching uses a sequential 2-phase architecture to maximize accuracy:
 
 1. **Phase 1: 1-to-1 Exact Matching**:
    Validates pairs using hard constraints followed by soft scoring:
-   - **Hard Constraints**: Exact Amount Match (`abs(card.amount) == abs(zaim.amount)`), Account Alignment (`zaim.account` in `allowed_accounts`), Date Window Tolerance ($\pm 5$ days default, configurable via `match_window_days` / `--match-window-days`).
-   - **Multi-Score Weighting**: $S_{\text{total}} = 0.4 \times S_{\text{date}} + 0.6 \times S_{\text{text}}$ (where $S_{\text{text}}$ uses `self.strategy.similarity()` with native alias mappings from `finlog/matching/merchant_map.json`). Pairs with $S_{\text{total}} \ge 0.4$ are accepted; highest score wins.
+   - **Hard Constraints**: Exact Amount Match (`abs(card.amount) == abs(zaim.amount)`), Account Alignment (`zaim.account` in `allowed_accounts`), Date Window Tolerance ($\pm 14$ days default, configurable via `match_window_days` / `--match-window-days`). The window is the only date limit.
+   - **Multi-Score Weighting**: $S_{\text{total}} = 0.4 \times S_{\text{date}} + 0.6 \times S_{\text{text}}$ (where $S_{\text{text}}$ uses `self.strategy.similarity()` with native alias mappings from `finlog/matching/merchant_map.json`). $S_{\text{date}} = 1 - d / (w + 1)$ for a date difference $d$ and window $w$, so it falls from 1 to near 0 across the window. Pairs with $S_{\text{total}} \ge 0.4$ are accepted. Pairs are assigned globally from the highest score down, so a card earlier in the file cannot take a Zaim entry that fits a later card better.
 
 2. **Phase 2: Many-to-One (N:1) Bundled Matching**:
    Executes exclusively on remaining unmatched card and Zaim transactions to reconcile bundled charges (e.g. ¥100 + ¥200 Zaim entries matching a single ¥300 card charge, or ¥13,000 + -¥500 cashback entries matching a single ¥12,500 card charge):

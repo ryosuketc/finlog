@@ -65,7 +65,7 @@ class ReconciliationEngine:
     def __init__(
         self,
         similarity_strategy: Optional[BaseSimilarityStrategy] = None,
-        match_window_days: int = 5,
+        match_window_days: int = 14,
         unpaid_only: bool = True,
     ):
         self.strategy = similarity_strategy or SimpleContainsStrategy()
@@ -92,56 +92,12 @@ class ReconciliationEngine:
         min_card_date = min(card_dates) - datetime.timedelta(days=self.match_window_days)
         max_card_date = max(card_dates) + datetime.timedelta(days=self.match_window_days)
 
-        matched_card_ids = set()
-        matched_zaim_ids = set()
-        matched_pairs: List[MatchedPair] = []
-
-        total_cards = len(card_transactions)
-        # Find candidate pairs for each card transaction
-        for idx, card_tx in enumerate(card_transactions):
-            if progress_callback:
-                progress_callback(idx + 1, total_cards)
-            allowed_accounts = get_card_accounts(card_tx.card_name, unpaid_only=self.unpaid_only, cardholder=card_tx.cardholder)
-
-            candidates = []
-            for zaim_tx in zaim_transactions:
-                if zaim_tx.transaction_id in matched_zaim_ids:
-                    continue
-
-                # Account matching using mapped allowed_accounts if found, otherwise fallback
-                if allowed_accounts:
-                    if zaim_tx.account not in allowed_accounts:
-                        continue
-                else:
-                    if self.unpaid_only and "unpaid" not in (zaim_tx.account or "").lower():
-                        continue
-                    if not self._accounts_match(card_tx.card_name, zaim_tx.account):
-                        continue
-
-                # Hard Constraint 1: Exact Amount
-                if abs(card_tx.amount) != abs(zaim_tx.amount):
-                    continue
-
-                # Hard Constraint 3: Date Tolerance Window
-                date_diff = abs((card_tx.date - zaim_tx.date).days)
-                if date_diff > self.match_window_days:
-                    continue
-
-                # Soft Ranking Score
-                date_score = 1.0 - (0.2 * date_diff)
-                text_score = self.strategy.similarity(card_tx.payee_merchant, zaim_tx.payee_payer or "")
-                total_score = (0.4 * date_score) + (0.6 * text_score)
-
-                if total_score >= 0.4:
-                    candidates.append((total_score, zaim_tx))
-
-            if candidates:
-                candidates.sort(key=lambda x: x[0], reverse=True)
-                best_score, best_zaim_tx = candidates[0]
-
-                matched_card_ids.add(card_tx.transaction_id)
-                matched_zaim_ids.add(best_zaim_tx.transaction_id)
-                matched_pairs.append(MatchedPair(card_tx=card_tx, zaim_tx=best_zaim_tx, score=best_score))
+        # Phase 1: 1:1 matching
+        matched_pairs = self._match_one_to_one(
+            card_transactions, zaim_transactions, self._is_allowed_account, progress_callback
+        )
+        matched_card_ids = {p.card_tx.transaction_id for p in matched_pairs}
+        matched_zaim_ids = {p.zaim_tx.transaction_id for p in matched_pairs}
 
         # Identify unmatched card transactions after Phase 1
         unmatched_card_txs = [c for c in card_transactions if c.transaction_id not in matched_card_ids]
@@ -251,6 +207,56 @@ class ReconciliationEngine:
             zaim_view_entries=zaim_view_entries,
             credit_view_entries=credit_view_entries,
         )
+
+    def _match_one_to_one(
+        self,
+        card_transactions: List[CreditCardTransaction],
+        zaim_transactions: List[FinanceLogTransaction],
+        account_ok: Callable[[CreditCardTransaction, FinanceLogTransaction], bool],
+        progress_callback: Optional[Callable[[int, int], None]] = None,
+    ) -> List[MatchedPair]:
+        """Pair card and Zaim transactions 1:1, assigning the best-scoring pairs first."""
+        candidates = []
+        total_cards = len(card_transactions)
+        for c_idx, card_tx in enumerate(card_transactions):
+            if progress_callback:
+                progress_callback(c_idx + 1, total_cards)
+            for z_idx, zaim_tx in enumerate(zaim_transactions):
+                if not account_ok(card_tx, zaim_tx):
+                    continue
+                if abs(card_tx.amount) != abs(zaim_tx.amount):
+                    continue
+                date_diff = abs((card_tx.date - zaim_tx.date).days)
+                if date_diff > self.match_window_days:
+                    continue
+                text_score = self.strategy.similarity(card_tx.payee_merchant, zaim_tx.payee_payer or "")
+                total_score = (0.4 * self._date_score(date_diff)) + (0.6 * text_score)
+                if total_score >= 0.4:
+                    candidates.append((total_score, c_idx, z_idx))
+
+        candidates.sort(key=lambda x: (-x[0], x[1], x[2]))
+        used_cards, used_zaims = set(), set()
+        pairs = []
+        for score, c_idx, z_idx in candidates:
+            if c_idx in used_cards or z_idx in used_zaims:
+                continue
+            used_cards.add(c_idx)
+            used_zaims.add(z_idx)
+            pairs.append((c_idx, MatchedPair(card_tx=card_transactions[c_idx], zaim_tx=zaim_transactions[z_idx], score=score)))
+        return [pair for _, pair in sorted(pairs, key=lambda x: x[0])]
+
+    def _date_score(self, date_diff: int) -> float:
+        """Score from 1.0 (same day) down toward 0.0 at the edge of the match window."""
+        return 1.0 - date_diff / (self.match_window_days + 1)
+
+    def _is_allowed_account(self, card_tx: CreditCardTransaction, zaim_tx: FinanceLogTransaction) -> bool:
+        """Check that the Zaim account belongs to the card and cardholder."""
+        allowed_accounts = get_card_accounts(card_tx.card_name, unpaid_only=self.unpaid_only, cardholder=card_tx.cardholder)
+        if allowed_accounts:
+            return zaim_tx.account in allowed_accounts
+        if self.unpaid_only and "unpaid" not in (zaim_tx.account or "").lower():
+            return False
+        return self._accounts_match(card_tx.card_name, zaim_tx.account)
 
     def _accounts_match(self, card_name: str, zaim_account: str) -> bool:
         """Check if zaim_account corresponds to card_name."""

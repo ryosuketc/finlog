@@ -42,7 +42,7 @@ def main():
 @click.option("--credentials", "-c", type=click.Path(exists=True), default=None, help="Path to OAuth credentials JSON file")
 @click.option("--service-account", type=click.Path(exists=True), default=None, help="Path to Service Account JSON file")
 @click.option("--include-all-accounts", is_flag=True, default=False, help="Include all Zaim accounts (including Paid) for matching")
-@click.option("--match-window-days", type=int, default=5, help="Match window in days for Phase 1 matching (default: 5)")
+@click.option("--match-window-days", type=int, default=14, help="Max days between a card charge and its Zaim entries (default: 14)")
 @click.option("--dev", is_flag=True, default=False, help="Use development Google Drive destination folder")
 @click.option("--folder-id", type=str, default=None, help="Explicit Google Drive destination folder ID")
 def credit(
